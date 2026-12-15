@@ -25,6 +25,7 @@
 #include "esp_netif.h"
 #include "net_mode.h"
 #include "eth_uplink.h"
+#include "usb_net.h"
 #include "esp_sntp.h"
 
 /* Local helper: load a string from NVS, defaulting to an empty heap
@@ -364,6 +365,13 @@ const char *tailscale_advertise_routes_effective(void)
             if (netif_cidr(eth_uplink_lan_netif(), cidr, sizeof cidr)) {
                 pos = routes_append_unique(buf, sizeof buf, pos, cidr);
             }
+        }
+    }
+    /* USB network port subnet, whichever mode we are in. */
+    if (usb_net_netif()) {
+        char cidr[32];
+        if (netif_cidr(usb_net_netif(), cidr, sizeof cidr)) {
+            pos = routes_append_unique(buf, sizeof buf, pos, cidr);
         }
     }
     /* An exit node is a node that advertises both default routes. The data

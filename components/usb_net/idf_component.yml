@@ -1,0 +1,4 @@
+## USB device networking (CDC-NCM) over the ESP32-S3 native USB port.
+## esp_tinyusb is fetched by the IDF component manager at build time.
+dependencies:
+  espressif/esp_tinyusb: "^3.0.1"

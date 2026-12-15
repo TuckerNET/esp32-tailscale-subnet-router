@@ -40,6 +40,7 @@
 #include "ota.h"
 #include "net_mode.h"
 #include "eth_uplink.h"
+#include "usb_net.h"
 #include <stdlib.h>
 #include <time.h>
 #include <ctype.h>
@@ -4832,6 +4833,9 @@ static esp_err_t netmode_get_handler(httpd_req_t *req)
     cJSON_AddBoolToObject  (o, "override_active", net_mode_override_active());
     cJSON_AddBoolToObject  (o, "once_wired",      net_mode_once_wired());
     cJSON_AddBoolToObject  (o, "eth_lan",         net_mode_saved_eth_lan());
+    cJSON_AddBoolToObject  (o, "usb_net",         net_mode_saved_usb_net());
+    cJSON_AddBoolToObject  (o, "usb_started",     usb_net_netif() != NULL);
+    cJSON_AddBoolToObject  (o, "usb_host",        usb_net_host_active());
     cJSON_AddBoolToObject  (o, "eth_started", eth_uplink_netif() != NULL);
     cJSON_AddBoolToObject  (o, "eth_link",    eth_uplink_link_up());
     cJSON_AddBoolToObject  (o, "eth_has_ip",  eth_uplink_has_ip());
@@ -4866,8 +4870,9 @@ static esp_err_t netmode_save_handler(httpd_req_t *req)
         return ESP_FAIL;
     }
     cJSON *lan = cJSON_GetObjectItem(root, "eth_lan");
+    cJSON *usb = cJSON_GetObjectItem(root, "usb_net");
     int rc = net_mode_save((net_mode_t)m->valueint, (wifi_policy_t)w->valueint,
-                           cJSON_IsTrue(lan));
+                           cJSON_IsTrue(lan), cJSON_IsTrue(usb));
     cJSON_Delete(root);
 
     nvs_save_errors_reset();

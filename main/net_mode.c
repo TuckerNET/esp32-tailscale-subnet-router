@@ -29,6 +29,7 @@ static net_mode_t    s_eff_mode     = NET_MODE_DEFAULT;
 static bool          s_override     = false;
 static bool          s_once_wired   = false;
 static bool          s_saved_eth_lan = false;
+static bool          s_saved_usb_net = false;
 
 extern volatile int connect_count;   /* softAP station count (main.c) */
 
@@ -45,6 +46,7 @@ void net_mode_init(void)
     }
 
     if (nvs_param_get_u8("eth_lan", &v) == ESP_OK) s_saved_eth_lan = (v != 0);
+    if (nvs_param_get_u8("usb_net", &v) == ESP_OK) s_saved_usb_net = (v != 0);
 
     if (esp_reset_reason() == ESP_RST_SW) {
         if (s_rtc_override == OVERRIDE_MAGIC)   s_override = true;
@@ -70,6 +72,12 @@ bool net_mode_once_wired(void)      { return s_once_wired; }
 bool net_mode_saved_eth_lan(void)   { return s_saved_eth_lan; }
 bool net_mode_eth_lan_enabled(void) { return !net_mode_is_wired() && s_saved_eth_lan; }
 
+/* The USB port is shared with USB-Serial/JTAG, so any one-shot override boot
+ * (recovery or "Ethernet WAN once") leaves it alone: the port then still works
+ * for flashing and console. */
+bool net_mode_saved_usb_net(void)   { return s_saved_usb_net; }
+bool net_mode_usb_net_enabled(void) { return s_saved_usb_net && !s_override; }
+
 /* A one-shot wired boot is the "Ethernet is WAN, share it over WiFi" case, so
  * it always runs a full (router) AP regardless of the saved wired policy. */
 wifi_policy_t net_mode_wifi_policy(void)
@@ -89,12 +97,13 @@ bool net_mode_ap_forwards(void)
     return net_mode_wifi_policy() == WIFI_POLICY_FULL_AP;
 }
 
-int net_mode_save(net_mode_t mode, wifi_policy_t policy, bool eth_lan)
+int net_mode_save(net_mode_t mode, wifi_policy_t policy, bool eth_lan, bool usb_net)
 {
     if ((int)mode > NET_MODE_WIRED || (int)policy > WIFI_POLICY_FULL_AP) return -1;
     if (nvs_param_set_u8("net_mode", (uint8_t)mode) != ESP_OK) return -1;
     if (nvs_param_set_u8("wifi_pol", (uint8_t)policy) != ESP_OK) return -1;
     if (nvs_param_set_u8("eth_lan", eth_lan ? 1 : 0) != ESP_OK) return -1;
+    if (nvs_param_set_u8("usb_net", usb_net ? 1 : 0) != ESP_OK) return -1;
     return 0;
 }
 

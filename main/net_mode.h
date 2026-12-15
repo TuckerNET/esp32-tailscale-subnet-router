@@ -60,10 +60,12 @@ wifi_policy_t net_mode_saved_policy(void);
 bool          net_mode_override_active(void);
 bool          net_mode_once_wired(void);    /* running a one-shot wired boot */
 bool          net_mode_eth_lan_enabled(void); /* default mode + W5500 as LAN */
+bool          net_mode_usb_net_enabled(void); /* USB-C as a network port (normal boots only) */
+bool          net_mode_saved_usb_net(void);
 bool          net_mode_saved_eth_lan(void);
 
 /* Persist a new saved mode/policy. Takes effect on the next boot. */
-int net_mode_save(net_mode_t mode, wifi_policy_t policy, bool eth_lan);
+int net_mode_save(net_mode_t mode, wifi_policy_t policy, bool eth_lan, bool usb_net);
 
 /* Reboot into NET_MODE_DEFAULT for one boot only. Does not return. */
 void net_mode_reboot_default_once(const char *why);

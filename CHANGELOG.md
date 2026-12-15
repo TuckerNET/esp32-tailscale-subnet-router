@@ -12,6 +12,9 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   docs/WIRED_MODE.md.
 - Ethernet LAN port in WiFi mode (draft, untested on hardware), and a one-boot
   "Ethernet as WAN until next reboot" switch.
+- USB-C network port (CDC-NCM, `usb_net` component): the S3's native USB shows
+  up on a host as an Ethernet adapter on 192.168.6.0/24 (draft, untested on
+  hardware; iPhone support unverified). See docs/USB_NET.md.
 
 ## [0.1.43] — 2026-12-02
 

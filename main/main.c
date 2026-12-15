@@ -25,6 +25,7 @@
 #include "esp_netif_net_stack.h"
 #include "net_mode.h"
 #include "eth_uplink.h"
+#include "usb_net.h"
 #include "esp_netif.h"
 #include "nvs_flash.h"
 #include "lwip/inet.h"
@@ -393,6 +394,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         if (ap && sta) softap_set_dns_addr(ap, sta);
         if (sta && eth_uplink_lan_netif()) eth_lan_set_dns(eth_uplink_lan_netif(), sta);
+        if (sta && usb_net_netif()) eth_lan_set_dns(usb_net_netif(), sta);
 
         /* Re-bind the NAPT portmap entries to the freshly-acquired
          * STA IP. portmap_install_all is idempotent — duplicate bindings
@@ -416,6 +418,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         /* AP may not exist (WiFi policy "off"). */
         esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
         if (ap && eth) softap_set_dns_addr(ap, eth);
+        if (eth && usb_net_netif()) eth_lan_set_dns(usb_net_netif(), eth);
 
         portmap_install_all();
     }
@@ -883,6 +886,17 @@ void app_main(void)
         eth_lan = eth_uplink_lan_netif();
     }
 
+    /* Optional USB-C network port (CDC-NCM), normal boots only. A failure is
+     * logged and otherwise ignored; the rest of the router keeps working. */
+    esp_netif_t *usb_lan = NULL;
+    if (net_mode_usb_net_enabled()) {
+        esp_err_t uerr = usb_net_start();
+        if (uerr != ESP_OK) {
+            ESP_LOGE("main", "USB network port failed to start: %s", esp_err_to_name(uerr));
+        }
+        usb_lan = usb_net_netif();
+    }
+
     if (wifi_on) {
         /*Initialize WiFi */
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -972,6 +986,14 @@ void app_main(void)
             ESP_LOGE("main", "NAPT not enabled on the Ethernet LAN netif");
         } else {
             ESP_LOGI("main", "Ethernet LAN port up: 192.168.5.1/24, NAPT on");
+        }
+    }
+
+    if (usb_lan) {
+        if (esp_netif_napt_enable(usb_lan) != ESP_OK) {
+            ESP_LOGE("main", "NAPT not enabled on the USB network netif");
+        } else {
+            ESP_LOGI("main", "USB network port up: " USB_NET_DEFAULT_IP "/24, NAPT on");
         }
     }
 

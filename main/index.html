@@ -1841,6 +1841,10 @@
             <label class="form-label"><input type="checkbox" id="netmode-eth-lan"> Use the Ethernet port as a LAN port in WiFi mode</label>
             <span class="form-hint">Wired clients get 192.168.5.0/24 from this device and share the WiFi uplink. Needs a W5500 board. Applies at the next reboot.</span>
           </div>
+          <div class="form-group">
+            <label class="form-label"><input type="checkbox" id="netmode-usb-net"> Use the USB-C port as a network port</label>
+            <span class="form-hint">Shows up on a computer as a USB Ethernet adapter (CDC-NCM) and hands it 192.168.6.0/24. The USB port then stops offering flashing and console; hold BOOT for 5 seconds to get them back for one boot. Applies at the next reboot.</span>
+          </div>
           <div class="grid grid-cols-2">
             <div class="form-group">
               <label class="form-label" for="netmode-mode">Uplink</label>
@@ -4422,9 +4426,12 @@
           document.getElementById('netmode-mode').value = String(d.saved_mode);
           document.getElementById('netmode-wifi').value = String(d.wifi_policy);
           document.getElementById('netmode-eth-lan').checked = !!d.eth_lan;
+          document.getElementById('netmode-usb-net').checked = !!d.usb_net;
           var st = 'Running: ' + (d.running_mode === 1 ? 'Ethernet uplink' : 'WiFi uplink');
           if (d.once_wired) st += ' (one-shot Ethernet WAN boot; the next reboot returns to the saved settings)';
           else if (d.override_active) st += ' (one-shot recovery boot; next reboot returns to the saved mode)';
+          if (d.usb_started) st += ' · USB network ' + (d.usb_host ? 'host connected' : 'no host yet');
+          else if (d.usb_net) st += ' · USB network enabled for the next normal boot';
           if (d.eth_started) st += ' · Ethernet link ' + (d.eth_link ? 'up' : 'down') + (d.eth_has_ip ? ', has IP' : ', no IP');
           document.getElementById('netmode-status').textContent = st;
         })
@@ -4450,7 +4457,8 @@
         body:    JSON.stringify({
           mode:        parseInt(document.getElementById('netmode-mode').value, 10),
           wifi_policy: parseInt(document.getElementById('netmode-wifi').value, 10),
-          eth_lan:     document.getElementById('netmode-eth-lan').checked
+          eth_lan:     document.getElementById('netmode-eth-lan').checked,
+          usb_net:     document.getElementById('netmode-usb-net').checked
         })
       })
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })

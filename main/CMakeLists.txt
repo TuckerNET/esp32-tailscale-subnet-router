@@ -56,7 +56,7 @@ idf_component_register(SRCS "main.c"
                                   acl sdlog remote_console
                                   web_password net_diag dhcpserver
                                   espcoredump dns_relay snmp_agent cli
-                                  app_update esp_https_ota eth_uplink driver
+                                  app_update esp_https_ota eth_uplink usb_net driver
                     INCLUDE_DIRS ".")
 
 # Phase 1.9k: wrap ip_napt_forward to skip NAPT for tailnet CGNAT

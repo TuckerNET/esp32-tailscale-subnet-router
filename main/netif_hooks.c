@@ -21,6 +21,7 @@
 #include "netif_hooks.h"
 #include "net_mode.h"
 #include "eth_uplink.h"
+#include "usb_net.h"
 
 /* MTU-management knobs published by tailscale_mtu.c. ap_mss_clamp is
  * the cap we enforce on every TCP SYN crossing the AP interface (so
@@ -45,6 +46,8 @@ static netif_linkoutput_fn  original_ap_linkoutput   = NULL;
  * own linkoutput). */
 static netif_input_fn       original_elan_input      = NULL;
 static netif_linkoutput_fn  original_elan_linkoutput = NULL;
+static netif_input_fn       original_usb_input       = NULL;
+static netif_linkoutput_fn  original_usb_linkoutput  = NULL;
 
 /* Wire-byte counters. Updated on the LWIP TCPIP task, read from the
  * HTTP server task. Display-only — torn reads at the 32-bit boundary
@@ -321,6 +324,23 @@ static err_t elan_linkoutput_hook(struct netif *netif, struct pbuf *p)
     return original_elan_linkoutput ? original_elan_linkoutput(netif, p) : ERR_VAL;
 }
 
+/* USB network port: same chains and counters as the AP / Ethernet LAN port. */
+static err_t usb_input_hook(struct pbuf *p, struct netif *netif)
+{
+    if (p) s_ap_bytes_in += p->tot_len;
+    if (acl_drops(acl_check_and_tap(ACL_TO_AP, p, true))) { pbuf_free(p); return ERR_OK; }
+    clamp_tcp_mss(p, ap_mss_clamp);
+    return original_usb_input ? original_usb_input(p, netif) : ERR_VAL;
+}
+
+static err_t usb_linkoutput_hook(struct netif *netif, struct pbuf *p)
+{
+    if (p) s_ap_bytes_out += p->tot_len;
+    if (acl_drops(acl_check_and_tap(ACL_FROM_AP, p, true))) { return ERR_OK; }
+    clamp_tcp_mss(p, ap_mss_clamp);
+    return original_usb_linkoutput ? original_usb_linkoutput(netif, p) : ERR_VAL;
+}
+
 void netif_hooks_init(void)
 {
     static bool installed = false;
@@ -362,5 +382,17 @@ void netif_hooks_init(void)
         }
     }
 
-    installed = (sta != NULL) || (ap != NULL) || (elan != NULL);
+    esp_netif_t *usbn = usb_net_netif();
+    if (usbn) {
+        struct netif *nif = esp_netif_get_netif_impl(usbn);
+        if (nif) {
+            original_usb_input      = nif->input;
+            original_usb_linkoutput = nif->linkoutput;
+            nif->input              = usb_input_hook;
+            nif->linkoutput         = usb_linkoutput_hook;
+            ESP_LOGI(TAG, "USB network hooks installed on %c%c%d", nif->name[0], nif->name[1], nif->num);
+        }
+    }
+
+    installed = (sta != NULL) || (ap != NULL) || (elan != NULL) || (usbn != NULL);
 }

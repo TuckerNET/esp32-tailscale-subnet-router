@@ -37,6 +37,7 @@
 
 #include "lwip_route_hook.h"
 #include "eth_uplink.h"
+#include "esp_netif_net_stack.h"
 #include "microlink.h"
 #include "tailscale_config.h"
 #include "ping/ping_sock.h"
@@ -99,7 +100,8 @@ static inline bool netif_is_sta(const struct netif *n)
     /* "st" = WiFi STA uplink; "en" = Ethernet uplink, but only in the WAN
      * role (in the LAN role the Ethernet port is a client-side interface). */
     return n && ((n->name[0] == 's' && n->name[1] == 't') ||
-                 (n->name[0] == 'e' && n->name[1] == 'n' && eth_uplink_is_wan()));
+                 (n->name[0] == 'e' && n->name[1] == 'n' && eth_uplink_is_wan() &&
+                  (const void *)n == esp_netif_get_netif_impl(eth_uplink_netif())));
 }
 
 static struct netif *find_sta_netif(void)
