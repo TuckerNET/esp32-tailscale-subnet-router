@@ -1828,6 +1828,43 @@
         </div>
       </div>
 
+      <!-- ===== Wired mode (Ethernet uplink) ===== -->
+      <div class="card" id="card-netmode">
+        <div class="card-header">
+          <div class="card-header-left">
+            <span class="card-title">Wired mode (Ethernet uplink)</span>
+          </div>
+        </div>
+        <div class="card-body">
+          <p class="form-hint" id="netmode-status">Loading…</p>
+          <div class="grid grid-cols-2">
+            <div class="form-group">
+              <label class="form-label" for="netmode-mode">Uplink</label>
+              <select class="input" id="netmode-mode">
+                <option value="0">WiFi (default)</option>
+                <option value="1">Ethernet (W5500)</option>
+              </select>
+              <span class="form-hint">Ethernet needs a W5500 board. Holding BOOT for 5 s, or no DHCP lease for 3 min, reboots into WiFi mode for one boot.</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="netmode-wifi">WiFi when wired</label>
+              <select class="input" id="netmode-wifi">
+                <option value="0">Off (radio never starts)</option>
+                <option value="1">Status-only access point (no forwarding)</option>
+                <option value="2">Full access point (router)</option>
+              </select>
+              <span class="form-hint">Only used in Ethernet mode. Status-only lets a phone reach this page and nothing else.</span>
+            </div>
+          </div>
+        </div>
+        <div class="form-footer">
+          <span class="form-footer-hint">Applies at the next reboot.</span>
+          <div class="form-footer-actions">
+            <button class="btn btn-primary btn-md" id="netmode-save">Save</button>
+          </div>
+        </div>
+      </div>
+
       <!-- ===== Device hostname (device-wide, shown to all uplinks) ===== -->
       <div class="card">
         <div class="card-header">
@@ -4372,7 +4409,49 @@
       });
     }
 
+
+    function loadNetMode() {
+      apiFetch('/api/netmode')
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          document.getElementById('netmode-mode').value = String(d.saved_mode);
+          document.getElementById('netmode-wifi').value = String(d.wifi_policy);
+          var st = 'Running: ' + (d.running_mode === 1 ? 'Ethernet uplink' : 'WiFi uplink');
+          if (d.override_active) st += ' (one-shot recovery boot; next reboot returns to the saved mode)';
+          if (d.eth_started) st += ' · Ethernet link ' + (d.eth_link ? 'up' : 'down') + (d.eth_has_ip ? ', has IP' : ', no IP');
+          document.getElementById('netmode-status').textContent = st;
+        })
+        .catch(function () {
+          document.getElementById('netmode-status').textContent = 'Could not read network mode.';
+        });
+    }
+
+    document.getElementById('netmode-save').addEventListener('click', function () {
+      var btn = this;
+      btn.disabled = true;
+      apiFetch('/api/netmode', {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    JSON.stringify({
+          mode:        parseInt(document.getElementById('netmode-mode').value, 10),
+          wifi_policy: parseInt(document.getElementById('netmode-wifi').value, 10)
+        })
+      })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (resp) {
+          btn.disabled = false;
+          if (handleSaveFailure(resp)) return;
+          showToast('success', 'Saved', 'Network mode written to NVS. Reboot to apply.', 4000);
+          if (resp.restart_required) setPendingReboot(true);
+        })
+        .catch(function (e) {
+          btn.disabled = false;
+          showToast('error', 'Save failed', e && e.message ? e.message : 'unknown error', 6000);
+        });
+    });
+
     function loadNetwork() {
+      loadNetMode();
       apiFetch('/api/network')
         .then(function (r) { return r.json(); })
         .then(function (d) {

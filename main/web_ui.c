@@ -38,6 +38,8 @@
 #include "mac_deny.h"
 #include "reset_history.h"
 #include "ota.h"
+#include "net_mode.h"
+#include "eth_uplink.h"
 #include <stdlib.h>
 #include <time.h>
 #include <ctype.h>
@@ -275,7 +277,7 @@ static esp_err_t status_handler(httpd_req_t *req)
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
         cJSON_AddStringToObject(sta, "mac", mac_str);
     }
-    esp_netif_t *sta_if = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta_if = eth_uplink_active_uplink();   /* WiFi STA, or Ethernet when wired */
     esp_netif_ip_info_t ip;
     if (sta_if && esp_netif_get_ip_info(sta_if, &ip) == ESP_OK) {
         char buf[16];
@@ -4814,6 +4816,73 @@ static const httpd_uri_t uri_favicon = {
     .uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_handler,
 };
 
+
+/* ─────────────────── Wired network mode (Ethernet uplink) ───────────────────
+ * GET  /api/netmode  -> saved mode/policy, what this boot is running, whether a
+ *                       one-shot recovery override is active, Ethernet state.
+ * POST /api/netmode  -> {"mode":0|1,"wifi_policy":0|1|2}; saved to NVS and
+ *                       applied at the next boot. */
+static esp_err_t netmode_get_handler(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_FAIL;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "saved_mode",   (int)net_mode_saved_mode());
+    cJSON_AddNumberToObject(o, "wifi_policy",  (int)net_mode_saved_policy());
+    cJSON_AddNumberToObject(o, "running_mode", (int)net_mode_effective());
+    cJSON_AddBoolToObject  (o, "override_active", net_mode_override_active());
+    cJSON_AddBoolToObject  (o, "eth_started", eth_uplink_netif() != NULL);
+    cJSON_AddBoolToObject  (o, "eth_link",    eth_uplink_link_up());
+    cJSON_AddBoolToObject  (o, "eth_has_ip",  eth_uplink_has_ip());
+    char *body = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!body) { httpd_resp_send_500(req); return ESP_FAIL; }
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t e = httpd_resp_sendstr(req, body);
+    free(body);
+    return e;
+}
+
+static esp_err_t netmode_save_handler(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_FAIL;
+
+    size_t buf_size = 256;
+    char *buf = malloc_body_buf(buf_size);
+    if (!buf) { httpd_resp_send_500(req); return ESP_FAIL; }
+    if (recv_body(req, buf, buf_size, NULL) != ESP_OK) { free(buf); return ESP_FAIL; }
+    cJSON *root = cJSON_Parse(buf);
+    free(buf);
+    if (!root) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid JSON"); return ESP_FAIL; }
+
+    cJSON *m = cJSON_GetObjectItem(root, "mode");
+    cJSON *w = cJSON_GetObjectItem(root, "wifi_policy");
+    if (!cJSON_IsNumber(m) || !cJSON_IsNumber(w) ||
+        m->valueint < NET_MODE_DEFAULT || m->valueint > NET_MODE_WIRED ||
+        w->valueint < WIFI_POLICY_OFF  || w->valueint > WIFI_POLICY_FULL_AP) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad mode / wifi_policy");
+        return ESP_FAIL;
+    }
+    int rc = net_mode_save((net_mode_t)m->valueint, (wifi_policy_t)w->valueint);
+    cJSON_Delete(root);
+
+    nvs_save_errors_reset();
+    if (rc != 0) nvs_save_record_err("net_mode", ESP_FAIL);
+
+    cJSON *resp = cJSON_CreateObject();
+    nvs_save_errors_attach(resp);
+    cJSON_AddBoolToObject(resp, "restart_required", true);
+    char *body = cJSON_PrintUnformatted(resp);
+    cJSON_Delete(resp);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t e = httpd_resp_sendstr(req, body ? body : "{\"ok\":true}");
+    free(body);
+    return e;
+}
+
+static const httpd_uri_t uri_netmode      = { .uri = "/api/netmode", .method = HTTP_GET,  .handler = netmode_get_handler,  .user_ctx = NULL };
+static const httpd_uri_t uri_netmode_save = { .uri = "/api/netmode", .method = HTTP_POST, .handler = netmode_save_handler, .user_ctx = NULL };
+
 /* httpd_register_uri_handler() fails once max_uri_handlers is used up, and the
  * endpoints registered last would then just 404 with nothing pointing at the
  * cause. Log it, naming the knob. */
@@ -4855,7 +4924,7 @@ void web_ui_init(void)
      * instead of WebCrypto's ~100 ms. */
     httpd_config_t conf           = HTTPD_DEFAULT_CONFIG();
     conf.uri_match_fn             = httpd_uri_match_wildcard;
-    conf.max_uri_handlers         = 72;   /* 59 registered; reg_uri() logs if this runs out */
+    conf.max_uri_handlers         = 72;   /* 61 registered; reg_uri() logs if this runs out */
     conf.stack_size               = 12288;
     /* Without the mbedTLS context cost we can afford the bigger pool
      * the pre-HTTPS web server used. The SPA's first-paint opens 5-7
@@ -4894,6 +4963,8 @@ void web_ui_init(void)
     reg_uri(server, &uri_portmap_save);
     reg_uri(server, &uri_mac_deny);
     reg_uri(server, &uri_mac_deny_save);
+    reg_uri(server, &uri_netmode);
+    reg_uri(server, &uri_netmode_save);
     reg_uri(server, &uri_log_raw);
     reg_uri(server, &uri_log_clear);
     reg_uri(server, &uri_log_precrash);
