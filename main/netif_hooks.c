@@ -40,6 +40,11 @@ static netif_input_fn       original_sta_input       = NULL;
 static netif_linkoutput_fn  original_sta_linkoutput  = NULL;
 static netif_input_fn       original_ap_input        = NULL;
 static netif_linkoutput_fn  original_ap_linkoutput   = NULL;
+/* Ethernet LAN port (default mode, W5500 as client side). Shares the AP ACL
+ * chains and byte counters; no PMTU ICMP (that helper sends through the AP's
+ * own linkoutput). */
+static netif_input_fn       original_elan_input      = NULL;
+static netif_linkoutput_fn  original_elan_linkoutput = NULL;
 
 /* Wire-byte counters. Updated on the LWIP TCPIP task, read from the
  * HTTP server task. Display-only — torn reads at the 32-bit boundary
@@ -300,6 +305,22 @@ static err_t ap_linkoutput_hook(struct netif *netif, struct pbuf *p)
     return original_ap_linkoutput ? original_ap_linkoutput(netif, p) : ERR_VAL;
 }
 
+static err_t elan_input_hook(struct pbuf *p, struct netif *netif)
+{
+    if (p) s_ap_bytes_in += p->tot_len;
+    if (acl_drops(acl_check_and_tap(ACL_TO_AP, p, true))) { pbuf_free(p); return ERR_OK; }
+    clamp_tcp_mss(p, ap_mss_clamp);
+    return original_elan_input ? original_elan_input(p, netif) : ERR_VAL;
+}
+
+static err_t elan_linkoutput_hook(struct netif *netif, struct pbuf *p)
+{
+    if (p) s_ap_bytes_out += p->tot_len;
+    if (acl_drops(acl_check_and_tap(ACL_FROM_AP, p, true))) { return ERR_OK; }
+    clamp_tcp_mss(p, ap_mss_clamp);
+    return original_elan_linkoutput ? original_elan_linkoutput(netif, p) : ERR_VAL;
+}
+
 void netif_hooks_init(void)
 {
     static bool installed = false;
@@ -329,5 +350,17 @@ void netif_hooks_init(void)
         }
     }
 
-    installed = (sta != NULL) || (ap != NULL);
+    esp_netif_t *elan = eth_uplink_lan_netif();
+    if (elan) {
+        struct netif *nif = esp_netif_get_netif_impl(elan);
+        if (nif) {
+            original_elan_input      = nif->input;
+            original_elan_linkoutput = nif->linkoutput;
+            nif->input               = elan_input_hook;
+            nif->linkoutput          = elan_linkoutput_hook;
+            ESP_LOGI(TAG, "Ethernet LAN hooks installed on %c%c%d", nif->name[0], nif->name[1], nif->num);
+        }
+    }
+
+    installed = (sta != NULL) || (ap != NULL) || (elan != NULL);
 }

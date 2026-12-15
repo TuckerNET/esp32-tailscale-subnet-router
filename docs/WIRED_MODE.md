@@ -1,13 +1,25 @@
-# Wired mode (Ethernet uplink)
+# Wired mode and the Ethernet port
 
 **Status: draft, compiles for esp32-s3, not yet tested on hardware.**
 
-Adds a second network mode where a W5500 SPI Ethernet controller is the uplink
-instead of the WiFi station.
+A W5500 SPI Ethernet controller can be used in two ways:
+
+1. **LAN port (default mode, opt-in).** WiFi stays the uplink; wired clients on
+   the Ethernet port get 192.168.5.0/24 from this device and share the WiFi
+   uplink through NAPT. Enable "Use the Ethernet port as a LAN port" on the
+   Network tab. The same ACL chains as the AP apply; the 192.168.5.0/24 subnet is
+   advertised to the tailnet. Pick a different AP/uplink range if your WiFi uplink
+   is also 192.168.5.x.
+2. **WAN / uplink (wired mode).** Described below.
+
+A third option is a **one-boot switch**: "Use Ethernet as WAN until next reboot"
+(Network tab, or `POST /api/netmode/wan_once`). It reboots into wired mode with a
+full (router) AP, and the next reboot of any kind returns to the saved settings.
 
 | Setting | Values |
 |---|---|
 | Uplink (`net_mode` in NVS) | 0 = WiFi (default, unchanged behaviour), 1 = Ethernet |
+| Ethernet LAN port (`eth_lan`) | 0 = off (default), 1 = W5500 as LAN port in WiFi mode |
 | WiFi when wired (`wifi_pol`) | 0 = off (radio never initialised), 1 = status-only AP, 2 = full AP (router) |
 
 Both are set on the Network tab ("Wired mode") or `POST /api/netmode`, and apply
@@ -22,6 +34,10 @@ at the next boot.
   limited/subnet broadcast), plus all non-IPv4/ARP frames. A phone can load the
   web UI and nothing else.
 * **Full AP** - softAP is a NAT router behind the Ethernet uplink.
+
+In wired mode the network the DHCP lease put the box on is advertised as a subnet
+route automatically, and SNAT of subnet-route traffic is on by default (LAN hosts
+have no route back to 100.x otherwise). An explicit `ts_snat_sr` setting still wins.
 
 ## Recovery
 
@@ -49,10 +65,19 @@ modules avoid GPIO 35-37 (octal PSRAM).
 5. Unplug Ethernet before boot; confirm fallback to WiFi mode after 3 min.
 6. Hold BOOT 5 s; confirm one-boot fallback, then power cycle returns to wired.
 7. Policy "full AP": phone on the AP gets internet through Ethernet.
+8. Wired mode: from another tailnet node, reach a LAN host behind the Ethernet
+   uplink (route approved in the admin console).
+9. LAN-port option on, WiFi mode: a laptop on the Ethernet port gets
+   192.168.5.x, a DNS server and internet via the WiFi uplink.
+10. "Use Ethernet as WAN until next reboot": reboots into Ethernet WAN with a
+    working AP; a second reboot returns to WiFi mode with the LAN port.
+11. With the LAN port on, check the wired client's traffic hits the ACL chains.
 
 ## Not done yet
 
-* Ethernet as the LAN side in default mode (wired clients sharing the WiFi uplink).
-* A live "Ethernet = WAN" toggle that reverts on reboot (the one-shot override
-  currently only forces default mode).
+* No PMTU ICMP on the Ethernet LAN port (the AP-only helper sends through the
+  AP's own linkoutput); MSS clamping and ACLs do apply.
+* DHCP lease/reservation and MAC-deny UI are AP-only; they do not list or block
+  Ethernet LAN clients.
+* The LAN subnet is fixed at 192.168.5.0/24.
 * SNMP/CLI pages still label the uplink "STA".

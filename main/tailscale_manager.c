@@ -22,6 +22,9 @@
 #include "sdlog.h"
 #include "tailscale_config.h"
 #include "nvs_params.h"
+#include "esp_netif.h"
+#include "net_mode.h"
+#include "eth_uplink.h"
 #include "esp_sntp.h"
 
 /* Local helper: load a string from NVS, defaulting to an empty heap
@@ -174,6 +177,10 @@ void tailscale_init(void)
     if (nvs_param_get_int("ts_acpt_rt", &v) == ESP_OK) {
         tailscale_accept_routes = (v ? 1 : 0);
     }
+    /* Wired mode defaults SNAT on: LAN hosts behind the Ethernet uplink have no
+     * route back to 100.x, so without it a subnet router can't be replied to.
+     * An explicit NVS value still wins. */
+    if (net_mode_is_wired()) tailscale_snat_subnet_routes = 1;
     if (nvs_param_get_int("ts_snat_sr", &v) == ESP_OK) {
         tailscale_snat_subnet_routes = (v ? 1 : 0);
     }
@@ -300,13 +307,31 @@ static size_t routes_append_unique(char *buf, size_t cap, size_t pos, const char
     return pos;
 }
 
+/* "a.b.c.d/p" of the network a netif is attached to; false when it has no
+ * address yet. */
+static bool netif_cidr(esp_netif_t *n, char *out, size_t out_size)
+{
+    esp_netif_ip_info_t ip;
+    if (!n || esp_netif_get_ip_info(n, &ip) != ESP_OK || !ip.ip.addr || !ip.netmask.addr) return false;
+    uint32_t m = lwip_ntohl(ip.netmask.addr);
+    unsigned prefix = 0;
+    for (uint32_t t = m; t & 0x80000000u; t <<= 1) prefix++;
+    uint32_t net = lwip_ntohl(ip.ip.addr) & m;
+    snprintf(out, out_size, "%u.%u.%u.%u/%u",
+             (unsigned)(net >> 24) & 0xFF, (unsigned)(net >> 16) & 0xFF,
+             (unsigned)(net >> 8) & 0xFF, (unsigned)net & 0xFF, prefix);
+    return true;
+}
+
 const char *tailscale_advertise_routes_effective(void)
 {
     static char buf[640];
     size_t pos = 0;
     buf[0] = '\0';
     char ap[32] = "";
-    if (tailscale_advertise_ap && ap_cidr_from_nvs(ap, sizeof ap)) {
+    /* The AP subnet is only a real, routed subnet when the AP forwards (it does
+     * not in wired mode with a status-only AP or WiFi off). */
+    if (tailscale_advertise_ap && net_mode_ap_forwards() && ap_cidr_from_nvs(ap, sizeof ap)) {
         pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "%s", ap);
     }
     const char *p = tailscale_advertise_routes ? tailscale_advertise_routes : "";
@@ -325,6 +350,21 @@ const char *tailscale_advertise_routes_effective(void)
         }
         p = eol;
         while (*p == '\n' || *p == '\r') p++;
+    }
+    /* Ethernet networks. Wired mode: the network the DHCP lease put us on, so
+     * a plugged-in box becomes a subnet router with no typing. Default mode
+     * with the Ethernet LAN port: that port's subnet. */
+    {
+        char cidr[32];
+        if (net_mode_is_wired()) {
+            if (netif_cidr(eth_uplink_netif(), cidr, sizeof cidr)) {
+                pos = routes_append_unique(buf, sizeof buf, pos, cidr);
+            }
+        } else if (eth_uplink_lan_netif()) {
+            if (netif_cidr(eth_uplink_lan_netif(), cidr, sizeof cidr)) {
+                pos = routes_append_unique(buf, sizeof buf, pos, cidr);
+            }
+        }
     }
     /* An exit node is a node that advertises both default routes. The data
      * plane here is IPv4 only; ::/0 is announced because the control plane

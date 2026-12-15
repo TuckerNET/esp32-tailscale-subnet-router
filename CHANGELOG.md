@@ -10,6 +10,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Wired mode (draft, untested on hardware): W5500 Ethernet uplink, WiFi policy
   (off / status-only AP / full AP), BOOT-hold and no-lease recovery. See
   docs/WIRED_MODE.md.
+- Ethernet LAN port in WiFi mode (draft, untested on hardware), and a one-boot
+  "Ethernet as WAN until next reboot" switch.
 
 ## [0.1.43] — 2026-12-02
 

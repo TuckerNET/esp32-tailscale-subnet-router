@@ -1837,6 +1837,10 @@
         </div>
         <div class="card-body">
           <p class="form-hint" id="netmode-status">Loading…</p>
+          <div class="form-group">
+            <label class="form-label"><input type="checkbox" id="netmode-eth-lan"> Use the Ethernet port as a LAN port in WiFi mode</label>
+            <span class="form-hint">Wired clients get 192.168.5.0/24 from this device and share the WiFi uplink. Needs a W5500 board. Applies at the next reboot.</span>
+          </div>
           <div class="grid grid-cols-2">
             <div class="form-group">
               <label class="form-label" for="netmode-mode">Uplink</label>
@@ -1860,6 +1864,7 @@
         <div class="form-footer">
           <span class="form-footer-hint">Applies at the next reboot.</span>
           <div class="form-footer-actions">
+            <button class="btn btn-secondary btn-md" id="netmode-wan-once" title="Reboots now. The next reboot returns to the saved settings.">Use Ethernet as WAN until next reboot</button>
             <button class="btn btn-primary btn-md" id="netmode-save">Save</button>
           </div>
         </div>
@@ -4416,8 +4421,10 @@
         .then(function (d) {
           document.getElementById('netmode-mode').value = String(d.saved_mode);
           document.getElementById('netmode-wifi').value = String(d.wifi_policy);
+          document.getElementById('netmode-eth-lan').checked = !!d.eth_lan;
           var st = 'Running: ' + (d.running_mode === 1 ? 'Ethernet uplink' : 'WiFi uplink');
-          if (d.override_active) st += ' (one-shot recovery boot; next reboot returns to the saved mode)';
+          if (d.once_wired) st += ' (one-shot Ethernet WAN boot; the next reboot returns to the saved settings)';
+          else if (d.override_active) st += ' (one-shot recovery boot; next reboot returns to the saved mode)';
           if (d.eth_started) st += ' · Ethernet link ' + (d.eth_link ? 'up' : 'down') + (d.eth_has_ip ? ', has IP' : ', no IP');
           document.getElementById('netmode-status').textContent = st;
         })
@@ -4425,6 +4432,14 @@
           document.getElementById('netmode-status').textContent = 'Could not read network mode.';
         });
     }
+
+    document.getElementById('netmode-wan-once').addEventListener('click', function () {
+      if (!confirm('Reboot now into Ethernet-as-WAN mode? The next reboot returns to the saved settings.')) return;
+      apiFetch('/api/netmode/wan_once', { method: 'POST' })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function () { showToast('success', 'Rebooting', 'Switching to Ethernet WAN for this boot.', 6000); })
+        .catch(function (e) { showToast('error', 'Failed', e && e.message ? e.message : 'unknown error', 6000); });
+    });
 
     document.getElementById('netmode-save').addEventListener('click', function () {
       var btn = this;
@@ -4434,7 +4449,8 @@
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({
           mode:        parseInt(document.getElementById('netmode-mode').value, 10),
-          wifi_policy: parseInt(document.getElementById('netmode-wifi').value, 10)
+          wifi_policy: parseInt(document.getElementById('netmode-wifi').value, 10),
+          eth_lan:     document.getElementById('netmode-eth-lan').checked
         })
       })
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })

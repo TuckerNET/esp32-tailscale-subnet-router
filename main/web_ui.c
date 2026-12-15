@@ -4830,6 +4830,8 @@ static esp_err_t netmode_get_handler(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "wifi_policy",  (int)net_mode_saved_policy());
     cJSON_AddNumberToObject(o, "running_mode", (int)net_mode_effective());
     cJSON_AddBoolToObject  (o, "override_active", net_mode_override_active());
+    cJSON_AddBoolToObject  (o, "once_wired",      net_mode_once_wired());
+    cJSON_AddBoolToObject  (o, "eth_lan",         net_mode_saved_eth_lan());
     cJSON_AddBoolToObject  (o, "eth_started", eth_uplink_netif() != NULL);
     cJSON_AddBoolToObject  (o, "eth_link",    eth_uplink_link_up());
     cJSON_AddBoolToObject  (o, "eth_has_ip",  eth_uplink_has_ip());
@@ -4863,7 +4865,9 @@ static esp_err_t netmode_save_handler(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad mode / wifi_policy");
         return ESP_FAIL;
     }
-    int rc = net_mode_save((net_mode_t)m->valueint, (wifi_policy_t)w->valueint);
+    cJSON *lan = cJSON_GetObjectItem(root, "eth_lan");
+    int rc = net_mode_save((net_mode_t)m->valueint, (wifi_policy_t)w->valueint,
+                           cJSON_IsTrue(lan));
     cJSON_Delete(root);
 
     nvs_save_errors_reset();
@@ -4880,6 +4884,27 @@ static esp_err_t netmode_save_handler(httpd_req_t *req)
     return e;
 }
 
+/* POST /api/netmode/wan_once — run Ethernet-as-WAN (with a full WiFi AP) for
+ * this boot only. Replies first, then reboots; the next reboot returns to the
+ * saved settings. */
+static void wan_once_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(800));   /* let the HTTP reply flush */
+    net_mode_reboot_wired_once();
+    vTaskDelete(NULL);
+}
+
+static esp_err_t netmode_wan_once_handler(httpd_req_t *req)
+{
+    if (require_auth(req) != ESP_OK) return ESP_FAIL;
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t e = httpd_resp_sendstr(req, "{\"ok\":true,\"rebooting\":true}");
+    xTaskCreate(wan_once_task, "wan_once", 2048, NULL, 5, NULL);
+    return e;
+}
+
+static const httpd_uri_t uri_netmode_wan_once = { .uri = "/api/netmode/wan_once", .method = HTTP_POST, .handler = netmode_wan_once_handler, .user_ctx = NULL };
 static const httpd_uri_t uri_netmode      = { .uri = "/api/netmode", .method = HTTP_GET,  .handler = netmode_get_handler,  .user_ctx = NULL };
 static const httpd_uri_t uri_netmode_save = { .uri = "/api/netmode", .method = HTTP_POST, .handler = netmode_save_handler, .user_ctx = NULL };
 
@@ -4924,7 +4949,7 @@ void web_ui_init(void)
      * instead of WebCrypto's ~100 ms. */
     httpd_config_t conf           = HTTPD_DEFAULT_CONFIG();
     conf.uri_match_fn             = httpd_uri_match_wildcard;
-    conf.max_uri_handlers         = 72;   /* 61 registered; reg_uri() logs if this runs out */
+    conf.max_uri_handlers         = 72;   /* 62 registered; reg_uri() logs if this runs out */
     conf.stack_size               = 12288;
     /* Without the mbedTLS context cost we can afford the bigger pool
      * the pre-HTTPS web server used. The SPA's first-paint opens 5-7
@@ -4965,6 +4990,7 @@ void web_ui_init(void)
     reg_uri(server, &uri_mac_deny_save);
     reg_uri(server, &uri_netmode);
     reg_uri(server, &uri_netmode_save);
+    reg_uri(server, &uri_netmode_wan_once);
     reg_uri(server, &uri_log_raw);
     reg_uri(server, &uri_log_clear);
     reg_uri(server, &uri_log_precrash);

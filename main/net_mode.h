@@ -9,11 +9,17 @@
  *                      WIFI_POLICY_FULL_AP    softAP is a NAT router behind
  *                                             the Ethernet uplink
  *
- * The mode and policy live in NVS ("net_mode", "wifi_pol"). A one-shot RTC
- * override forces NET_MODE_DEFAULT for exactly one boot: it is set by the
- * recovery paths (BOOT button held 5 s, no DHCP lease after 3 min) and by the
- * web UI's "Ethernet = WAN" style toggles, survives esp_restart() but not a
- * power cycle, and is consumed (cleared) at the next boot.
+ * In default mode the W5500 can also serve as a LAN port ("eth_lan" in NVS):
+ * wired clients get 192.168.5.0/24 from a DHCP server and share the WiFi uplink
+ * through NAPT.
+ *
+ * The mode and policy live in NVS ("net_mode", "wifi_pol", "eth_lan"). Two
+ * one-shot RTC overrides last for exactly one boot:
+ *   - "default once": recovery (BOOT held 5 s, no DHCP lease after 3 min);
+ *   - "wired once":  the web UI's "use Ethernet as WAN until next reboot"
+ *                    switch; runs wired mode with a full (router) AP.
+ * They survive esp_restart() but not a power cycle, and are consumed at the
+ * next boot, so any later reboot returns to the saved settings.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -52,12 +58,19 @@ bool          net_mode_ap_forwards(void);   /* softAP gets NAPT (router role) */
 net_mode_t    net_mode_saved_mode(void);
 wifi_policy_t net_mode_saved_policy(void);
 bool          net_mode_override_active(void);
+bool          net_mode_once_wired(void);    /* running a one-shot wired boot */
+bool          net_mode_eth_lan_enabled(void); /* default mode + W5500 as LAN */
+bool          net_mode_saved_eth_lan(void);
 
 /* Persist a new saved mode/policy. Takes effect on the next boot. */
-int net_mode_save(net_mode_t mode, wifi_policy_t policy);
+int net_mode_save(net_mode_t mode, wifi_policy_t policy, bool eth_lan);
 
 /* Reboot into NET_MODE_DEFAULT for one boot only. Does not return. */
 void net_mode_reboot_default_once(const char *why);
+
+/* Reboot into wired mode (Ethernet WAN + full AP) for one boot only. Does not
+ * return. */
+void net_mode_reboot_wired_once(void);
 
 /* Start the recovery supervisor (BOOT-button hold, DHCP timeout, override
  * idle timeout). Safe to call in any mode; does nothing useful in default

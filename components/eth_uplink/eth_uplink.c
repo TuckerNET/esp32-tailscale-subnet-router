@@ -17,6 +17,8 @@
 static const char *TAG = "eth_uplink";
 
 static esp_netif_t       *s_netif  = NULL;
+static eth_role_t         s_role   = ETH_ROLE_WAN;
+static esp_netif_ip_info_t s_lan_ip;
 static esp_eth_handle_t   s_handle = NULL;
 static volatile bool      s_link   = false;
 static volatile bool      s_has_ip = false;
@@ -55,16 +57,23 @@ static void eth_event_handler(void *arg, esp_event_base_t base, int32_t id, void
 }
 
 esp_netif_t *eth_uplink_netif(void)   { return s_netif; }
+eth_role_t   eth_uplink_role(void)    { return s_role; }
+esp_netif_t *eth_uplink_lan_netif(void)
+{
+    return (s_netif && s_role == ETH_ROLE_LAN) ? s_netif : NULL;
+}
+bool eth_uplink_is_wan(void) { return s_netif && s_role == ETH_ROLE_WAN; }
 esp_netif_t *eth_uplink_active_uplink(void)
 {
-    return s_netif ? s_netif : esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    return eth_uplink_is_wan() ? s_netif : esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
 }
 bool         eth_uplink_link_up(void) { return s_link; }
 bool         eth_uplink_has_ip(void)  { return s_has_ip; }
 
-esp_err_t eth_uplink_start(const char *hostname)
+esp_err_t eth_uplink_start(const char *hostname, eth_role_t role)
 {
     if (s_handle) return ESP_OK;
+    s_role = role;
 
     /* GPIO ISR service is shared with other drivers; already-installed is fine. */
     esp_err_t err = gpio_install_isr_service(0);
@@ -131,10 +140,24 @@ esp_err_t eth_uplink_start(const char *hostname)
     ESP_ERROR_CHECK(esp_read_mac(mac_addr, ESP_MAC_ETH));
     ESP_ERROR_CHECK(esp_eth_ioctl(s_handle, ETH_CMD_S_MAC_ADDR, mac_addr));
 
-    esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
+    esp_netif_inherent_config_t base_cfg = ESP_NETIF_INHERENT_DEFAULT_ETH();
+    if (role == ETH_ROLE_LAN) {
+        /* Static address + DHCP server instead of a DHCP client. The ip_info
+         * is copied by esp_netif_new(), but keep it static anyway. */
+        base_cfg.flags = (esp_netif_flags_t)(ESP_NETIF_DHCP_SERVER | ESP_NETIF_FLAG_AUTOUP);
+        esp_netif_set_ip4_addr(&s_lan_ip.ip,      192, 168, 5, 1);
+        esp_netif_set_ip4_addr(&s_lan_ip.gw,      192, 168, 5, 1);
+        esp_netif_set_ip4_addr(&s_lan_ip.netmask, 255, 255, 255, 0);
+        base_cfg.ip_info = &s_lan_ip;
+    }
+    esp_netif_config_t netif_cfg = {
+        .base   = &base_cfg,
+        .driver = NULL,
+        .stack  = ESP_NETIF_NETSTACK_DEFAULT_ETH,
+    };
     s_netif = esp_netif_new(&netif_cfg);
     if (!s_netif) return ESP_ERR_NO_MEM;
-    if (hostname && hostname[0]) esp_netif_set_hostname(s_netif, hostname);
+    if (role == ETH_ROLE_WAN && hostname && hostname[0]) esp_netif_set_hostname(s_netif, hostname);
 
     ESP_ERROR_CHECK(esp_netif_attach(s_netif, esp_eth_new_netif_glue(s_handle)));
 
@@ -143,7 +166,8 @@ esp_err_t eth_uplink_start(const char *hostname)
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, eth_event_handler, NULL));
 
     err = esp_eth_start(s_handle);
-    ESP_LOGI(TAG, "W5500 started on SPI%d (CS=%d INT=%d RST=%d)", (int)host + 1,
+    ESP_LOGI(TAG, "W5500 started as %s on SPI%d (CS=%d INT=%d RST=%d)",
+             role == ETH_ROLE_LAN ? "LAN (192.168.5.1/24, DHCP server)" : "WAN (DHCP client)", (int)host + 1,
              CONFIG_ETH_UPLINK_GPIO_CS, CONFIG_ETH_UPLINK_GPIO_INT, CONFIG_ETH_UPLINK_GPIO_RST);
     return err;
 }

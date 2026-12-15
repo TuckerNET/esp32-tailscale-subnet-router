@@ -130,6 +130,7 @@ volatile int connect_count = 0;
 /* Non-static — also called from web_ui.c when DNS-relay state changes,
  * so the new DHCP-offered DNS takes effect immediately for new leases. */
 void softap_set_dns_addr(esp_netif_t *esp_netif_ap, esp_netif_t *esp_netif_sta);
+static void eth_lan_set_dns(esp_netif_t *eth_lan, esp_netif_t *uplink);
 
 /* Override the weak dns_relay_on_healthy hook so the moment the relay
  * task finishes its boot-delay + bind cycle, the DHCP-offered DNS
@@ -391,6 +392,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
         esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         if (ap && sta) softap_set_dns_addr(ap, sta);
+        if (sta && eth_uplink_lan_netif()) eth_lan_set_dns(eth_uplink_lan_netif(), sta);
 
         /* Re-bind the NAPT portmap entries to the freshly-acquired
          * STA IP. portmap_install_all is idempotent — duplicate bindings
@@ -585,6 +587,35 @@ esp_netif_t *wifi_init_sta(void)
     }
 
     return esp_netif_sta;
+}
+
+/* DHCP-offered DNS for the Ethernet LAN port: NVS "ap_dns" override, else the
+ * uplink's resolver, else 1.1.1.1. (The DNS relay is bound to the AP address
+ * only, so the LAN port hands out a real resolver instead.) */
+static void eth_lan_set_dns(esp_netif_t *eth_lan, esp_netif_t *uplink)
+{
+    esp_netif_dns_info_t dns = {0};
+    char *s = nvs_param_get_str("ap_dns");
+    if (s && s[0]) {
+        ip4_addr_t a;
+        if (ip4addr_aton(s, &a) && a.addr) {
+            dns.ip.type = ESP_IPADDR_TYPE_V4;
+            dns.ip.u_addr.ip4.addr = a.addr;
+        }
+    }
+    free(s);
+    if (dns.ip.u_addr.ip4.addr == 0) esp_netif_get_dns_info(uplink, ESP_NETIF_DNS_MAIN, &dns);
+    if (dns.ip.u_addr.ip4.addr == 0) {
+        ip4_addr_t a;
+        ip4addr_aton("1.1.1.1", &a);
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+        dns.ip.u_addr.ip4.addr = a.addr;
+    }
+    uint8_t offer = DHCPS_OFFER_DNS;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_dhcps_stop(eth_lan));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_dhcps_option(eth_lan, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer)));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_set_dns_info(eth_lan, ESP_NETIF_DNS_MAIN, &dns));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_dhcps_start(eth_lan));
 }
 
 void softap_set_dns_addr(esp_netif_t *esp_netif_ap,esp_netif_t *esp_netif_sta)
@@ -833,12 +864,23 @@ void app_main(void)
      * default mode after 3 minutes without a lease. */
     if (wired) {
         char *hn = nvs_param_get_str("hostname");
-        esp_err_t eerr = eth_uplink_start(hn);
+        esp_err_t eerr = eth_uplink_start(hn, ETH_ROLE_WAN);
         free(hn);
         if (eerr != ESP_OK) {
             ESP_LOGE("main", "Ethernet uplink failed to start: %s", esp_err_to_name(eerr));
         }
         uplink = eth_uplink_netif();
+    }
+
+    /* Default mode with the optional Ethernet LAN port: wired clients get
+     * 192.168.5.0/24 and share the WiFi uplink through NAPT. */
+    esp_netif_t *eth_lan = NULL;
+    if (net_mode_eth_lan_enabled()) {
+        esp_err_t lerr = eth_uplink_start(NULL, ETH_ROLE_LAN);
+        if (lerr != ESP_OK) {
+            ESP_LOGE("main", "Ethernet LAN port failed to start: %s", esp_err_to_name(lerr));
+        }
+        eth_lan = eth_uplink_lan_netif();
     }
 
     if (wifi_on) {
@@ -924,6 +966,13 @@ void app_main(void)
         }
     } else if (esp_netif_ap) {
         ESP_LOGI(TAG_AP, "status-only AP: NAPT/forwarding disabled");
+    }
+    if (eth_lan) {
+        if (esp_netif_napt_enable(eth_lan) != ESP_OK) {
+            ESP_LOGE("main", "NAPT not enabled on the Ethernet LAN netif");
+        } else {
+            ESP_LOGI("main", "Ethernet LAN port up: 192.168.5.1/24, NAPT on");
+        }
     }
 
     /* ACL packet filter — install netif input/linkoutput hooks so the
