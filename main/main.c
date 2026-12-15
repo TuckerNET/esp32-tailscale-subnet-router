@@ -23,6 +23,8 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif_net_stack.h"
+#include "net_mode.h"
+#include "eth_uplink.h"
 #include "esp_netif.h"
 #include "nvs_flash.h"
 #include "lwip/inet.h"
@@ -137,7 +139,7 @@ static void dns_relay_state_cb(bool healthy)
 {
     (void)healthy;
     esp_netif_t *ap  = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
-    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta = eth_uplink_active_uplink();   /* WiFi STA, or Ethernet when wired */
     ESP_LOGI(TAG_AP, "DNS relay state changed → healthy=%d — reapplying softap DNS",
              (int)healthy);
     if (ap && sta) softap_set_dns_addr(ap, sta);
@@ -394,6 +396,26 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
          * STA IP. portmap_install_all is idempotent — duplicate bindings
          * are cleared before the re-add. */
         portmap_install_all();
+    } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_GOT_IP) {
+        /* Wired mode: the Ethernet uplink got a DHCP lease. Mirror of the
+         * STA got-IP path minus the WiFi-channel bookkeeping. */
+        ip_event_got_ip_t *event = (ip_event_got_ip_t *) event_data;
+        ESP_LOGI(TAG_STA, "Ethernet got IP:" IPSTR, IP2STR(&event->ip_info.ip));
+        ap_connect = 1;
+
+        esp_netif_t *eth = eth_uplink_netif();
+        if (eth) esp_netif_set_default_netif(eth);
+
+        if (tailscale_enabled) {
+            xTaskCreate(tailscale_connect_task, "ts_connect", 4096, NULL, 5, NULL);
+        }
+        xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+
+        /* AP may not exist (WiFi policy "off"). */
+        esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+        if (ap && eth) softap_set_dns_addr(ap, eth);
+
+        portmap_install_all();
     }
 }
 
@@ -644,6 +666,10 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
+    /* Network mode (default WiFi-uplink vs wired/Ethernet-uplink). Read
+     * before anything that touches netifs. */
+    net_mode_init();
+
     /* Install the ESP_LOG ring buffer + RTC-NOINIT pre-crash buffer as
      * early as possible so the boot-time output is recoverable from
      * the /log page (live ring) and from /diag after a PANIC/WDT
@@ -790,32 +816,64 @@ void app_main(void)
                     &wifi_event_handler,
                     NULL,
                     NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT,
+                    IP_EVENT_ETH_GOT_IP,
+                    &wifi_event_handler,
+                    NULL,
+                    NULL));
 
-    /*Initialize WiFi */
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    const bool wired   = net_mode_is_wired();
+    const bool wifi_on = net_mode_wifi_enabled();
+    esp_netif_t *esp_netif_ap  = NULL;
+    esp_netif_t *esp_netif_sta = NULL;   /* WiFi STA (default mode only) */
+    esp_netif_t *uplink        = NULL;   /* whichever interface is the uplink */
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-
-    /* Initialize AP */
-    ESP_LOGI(TAG_AP, "ESP_WIFI_MODE_AP");
-    esp_netif_t *esp_netif_ap = wifi_init_softap();
-
-    /* Tell the DNS relay which IP to bind on (the freshly-configured
-     * AP IP). The relay task watches this and (re-)binds on change. */
-    {
-        esp_netif_ip_info_t ap_ip = {0};
-        if (esp_netif_get_ip_info(esp_netif_ap, &ap_ip) == ESP_OK && ap_ip.ip.addr) {
-            dns_relay_set_bind_addr(ap_ip.ip.addr);
+    /* Wired mode: bring up the W5500 Ethernet uplink first. A failure here
+     * (no W5500 answering) is not fatal; the supervisor falls back to the
+     * default mode after 3 minutes without a lease. */
+    if (wired) {
+        char *hn = nvs_param_get_str("hostname");
+        esp_err_t eerr = eth_uplink_start(hn);
+        free(hn);
+        if (eerr != ESP_OK) {
+            ESP_LOGE("main", "Ethernet uplink failed to start: %s", esp_err_to_name(eerr));
         }
+        uplink = eth_uplink_netif();
     }
 
-    /* Initialize STA */
-    ESP_LOGI(TAG_STA, "ESP_WIFI_MODE_STA");
-    esp_netif_t *esp_netif_sta = wifi_init_sta();
+    if (wifi_on) {
+        /*Initialize WiFi */
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    /* Start WiFi */
-    ESP_ERROR_CHECK(esp_wifi_start() );
+        /* Default mode: AP+STA. Wired mode: AP only (the uplink is Ethernet). */
+        ESP_ERROR_CHECK(esp_wifi_set_mode(wired ? WIFI_MODE_AP : WIFI_MODE_APSTA));
+
+        /* Initialize AP */
+        ESP_LOGI(TAG_AP, "ESP_WIFI_MODE_AP");
+        esp_netif_ap = wifi_init_softap();
+
+        /* Tell the DNS relay which IP to bind on (the freshly-configured
+         * AP IP). The relay task watches this and (re-)binds on change. */
+        {
+            esp_netif_ip_info_t ap_ip = {0};
+            if (esp_netif_get_ip_info(esp_netif_ap, &ap_ip) == ESP_OK && ap_ip.ip.addr) {
+                dns_relay_set_bind_addr(ap_ip.ip.addr);
+            }
+        }
+
+        if (!wired) {
+            /* Initialize STA */
+            ESP_LOGI(TAG_STA, "ESP_WIFI_MODE_STA");
+            esp_netif_sta = wifi_init_sta();
+            uplink = esp_netif_sta;
+        }
+
+        /* Start WiFi */
+        ESP_ERROR_CHECK(esp_wifi_start() );
+    } else {
+        ESP_LOGW("main", "WiFi policy OFF: radio not initialised (wired mode)");
+    }
 
     /* WiFi power save. The IDF default (modem sleep, WIFI_PS_MIN_MODEM)
      * stays unless NVS "wifi_ps" is 0: with modem sleep the station only
@@ -824,7 +882,7 @@ void app_main(void)
      * (average ~50) against 1-35 ms (average ~8) with power save off, and
      * the same shift on the tunnel RTT. Throughput does not change. Off
      * costs more current, which is why it is a choice and not the default. */
-    {
+    if (wifi_on) {
         uint8_t ps = 1;
         nvs_param_get_u8("wifi_ps", &ps);
         if (ps == 0) {
@@ -836,7 +894,7 @@ void app_main(void)
     /* Optional TX-power override. NVS "tx_pwr" is a u8 in 0.25 dBm
      * steps (matches esp_wifi_set_max_tx_power): valid range is 8..84
      * (≈ 2..21 dBm). 0/unset means leave the IDF default in place. */
-    {
+    if (wifi_on) {
         uint8_t tx_pwr = 0;
         nvs_param_get_u8("tx_pwr", &tx_pwr);
         if (tx_pwr >= 8 && tx_pwr <= 84) {
@@ -855,11 +913,17 @@ void app_main(void)
 
     /* STA is still the preferred default route for outgoing traffic
      * once it has an address; before that, the AP netif stays default. */
-    esp_netif_set_default_netif(esp_netif_sta);
+    if (uplink) esp_netif_set_default_netif(uplink);
 
-    /* Enable napt on the AP netif */
-    if (esp_netif_napt_enable(esp_netif_ap) != ESP_OK) {
-        ESP_LOGE(TAG_STA, "NAPT not enabled on the netif: %p", esp_netif_ap);
+    /* Enable napt on the AP netif — unless this is the wired "status only"
+     * AP, which must never forward (netif_hooks also drops its transit
+     * traffic). With WiFi off there is no AP at all. */
+    if (esp_netif_ap && net_mode_ap_forwards()) {
+        if (esp_netif_napt_enable(esp_netif_ap) != ESP_OK) {
+            ESP_LOGE(TAG_STA, "NAPT not enabled on the netif: %p", esp_netif_ap);
+        }
+    } else if (esp_netif_ap) {
+        ESP_LOGI(TAG_AP, "status-only AP: NAPT/forwarding disabled");
     }
 
     /* ACL packet filter — install netif input/linkoutput hooks so the
@@ -873,6 +937,10 @@ void app_main(void)
      * other after SNMP's next scan. SNMP still starts before the web UI so
      * its temperature-sensor owner is ready for status requests. */
     snmp_agent_init();
+
+    /* Recovery supervisor for wired mode (BOOT-hold, no-lease fallback) and
+     * the idle timeout of a one-shot recovery boot. */
+    net_mode_start_supervisor();
 
     /* STA TTL hop-limit override — 0 = passthrough, else every outgoing
      * IPv4 frame's TTL is rewritten to this value. Operator config from

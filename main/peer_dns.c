@@ -14,6 +14,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "eth_uplink.h"
 #include "peer_dns.h"
 
 #include <errno.h>
@@ -182,7 +183,7 @@ static bool decode_base64url(const char *encoded, size_t encoded_len,
 static bool resolver_is_local(uint32_t resolver_nbo)
 {
     esp_netif_t *interfaces[] = {
-        esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"),
+        eth_uplink_active_uplink(),
         esp_netif_get_handle_from_ifkey("WIFI_AP_DEF"),
     };
     for (size_t i = 0; i < sizeof(interfaces) / sizeof(interfaces[0]); i++) {
@@ -218,7 +219,7 @@ static uint32_t select_resolver(void)
 {
     uint32_t resolver = dns_relay_get_upstream();
     if (resolver == 0) {
-        esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        esp_netif_t *sta = eth_uplink_active_uplink();
         esp_netif_dns_info_t info = {0};
         if (!sta || esp_netif_get_dns_info(sta, ESP_NETIF_DNS_MAIN, &info) != ESP_OK ||
             info.ip.type != ESP_IPADDR_TYPE_V4) {

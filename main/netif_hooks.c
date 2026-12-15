@@ -19,6 +19,8 @@
 
 #include "acl.h"
 #include "netif_hooks.h"
+#include "net_mode.h"
+#include "eth_uplink.h"
 
 /* MTU-management knobs published by tailscale_mtu.c. ap_mss_clamp is
  * the cap we enforce on every TCP SYN crossing the AP interface (so
@@ -245,8 +247,37 @@ static err_t sta_linkoutput_hook(struct netif *netif, struct pbuf *p)
     return original_sta_linkoutput ? original_sta_linkoutput(netif, p) : ERR_VAL;
 }
 
+
+/* Status-only AP (wired mode, WIFI_POLICY_STATUS_AP): AP clients may talk to
+ * the ESP itself (web UI, DHCP, ARP) and nothing else. Anything IPv4 not
+ * addressed to the AP netif's own address, the limited broadcast or the AP
+ * subnet broadcast is dropped BEFORE lwIP can forward it, and all other
+ * ethertypes (IPv6 etc.) are dropped too. This is independent of the user
+ * ACL lists, so a status AP can't be turned into a bridge to the uplink by
+ * a rule change. */
+static bool ap_isolation_drops(const struct pbuf *p, const struct netif *netif)
+{
+    if (net_mode_ap_forwards() || p == NULL) return false;
+    if (p->len < 14) return true;
+    const uint8_t *f = (const uint8_t *)p->payload;
+    uint16_t et = (uint16_t)((f[12] << 8) | f[13]);
+    if (et == 0x0806) return false;                 /* ARP */
+    if (et != 0x0800) return true;                  /* not IPv4 */
+    if (p->len < 14 + 20) return true;
+    const uint8_t *ip = f + 14;
+    uint32_t dst;
+    memcpy(&dst, ip + 16, 4);                       /* network order */
+    uint32_t self = ip4_addr_get_u32(netif_ip4_addr(netif));
+    uint32_t mask = ip4_addr_get_u32(netif_ip4_netmask(netif));
+    if (dst == self) return false;
+    if (dst == 0xFFFFFFFFu) return false;           /* DHCP discover etc. */
+    if (dst == ((self & mask) | ~mask)) return false;
+    return true;
+}
+
 static err_t ap_input_hook(struct pbuf *p, struct netif *netif)
 {
+    if (ap_isolation_drops(p, netif)) { pbuf_free(p); return ERR_OK; }
     if (p) s_ap_bytes_in += p->tot_len;
     if (acl_drops(acl_check_and_tap(ACL_TO_AP, p, true))) { pbuf_free(p); return ERR_OK; }
     /* PMTU: tell the client to back off when it sends a DF packet
@@ -274,7 +305,7 @@ void netif_hooks_init(void)
     static bool installed = false;
     if (installed) return;
 
-    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta = eth_uplink_active_uplink();   /* WiFi STA, or Ethernet when wired */
     esp_netif_t *ap  = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
 
     if (sta) {

@@ -95,7 +95,9 @@ static inline bool netif_is_ap(const struct netif *n)
 
 static inline bool netif_is_sta(const struct netif *n)
 {
-    return n && n->name[0] == 's' && n->name[1] == 't';
+    /* "st" = WiFi STA uplink; "en" = Ethernet uplink (wired network mode). */
+    return n && ((n->name[0] == 's' && n->name[1] == 't') ||
+                 (n->name[0] == 'e' && n->name[1] == 'n'));
 }
 
 static struct netif *find_sta_netif(void)

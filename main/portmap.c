@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include "eth_uplink.h"
 #include <string.h>
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -108,7 +109,7 @@ void portmap_install_all(void)
     /* Pull the current STA IP — without it the NAPT bind has nothing to
      * tie the external side to. Skip silently when STA isn't up yet;
      * we'll be called again from IP_GOT_IP. */
-    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta = eth_uplink_active_uplink();
     esp_netif_ip_info_t ip_info = {0};
     if (!sta || esp_netif_get_ip_info(sta, &ip_info) != ESP_OK || !ip_info.ip.addr) {
         ESP_LOGI(TAG, "STA has no IP yet; deferring portmap install");

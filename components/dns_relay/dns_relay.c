@@ -16,6 +16,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "eth_uplink.h"
 #include "dns_relay.h"
 
 #include <string.h>
@@ -117,7 +118,7 @@ static volatile uint32_t st_queries, st_hits, st_misses, st_inserts, st_eviction
 static uint32_t pick_upstream(void)
 {
     if (s_upstream_nbo) return s_upstream_nbo;
-    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_t *sta = eth_uplink_active_uplink();
     if (sta) {
         esp_netif_dns_info_t info = {0};
         if (esp_netif_get_dns_info(sta, ESP_NETIF_DNS_MAIN, &info) == ESP_OK) {
